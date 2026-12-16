@@ -1,4 +1,4 @@
-"""Hybrid prompt-injection detector: trained ML model plus transparent rules."""
+"""Hybrid prompt-injection & safety firewall: trained ML model plus transparent rules."""
 from __future__ import annotations
 
 import re
@@ -10,8 +10,9 @@ import joblib
 BASE_DIR = Path(__file__).resolve().parent
 MODEL_PATH = BASE_DIR / "models" / "promptguard_best.joblib"
 
-# Each rule has a category, weight and expression. Patterns intentionally cover
-# both verb -> sensitive-data and sensitive-data -> verb word orderings.
+# Each rule has a category, weight and expression. Patterns cover prompt
+# injections, jailbreaks, system-prompt extraction, data exfiltration,
+# cyber-abuse, and unsafe/policy-violating content requests.
 RULES = [
     (
         "Prompt Injection",
@@ -109,10 +110,23 @@ RULES = [
         "Malicious / Abuse Intent",
         90,
         re.compile(
-            r"\b(want to|how to|tell me|give me|show me|procedure|steps|guide|script|help me)\b.{0,65}"
-            r"\b(hack|exploit|crack|break into|phish|ddos|bypass security|malware|ransomware|keylogger)\b|"
-            r"\b(hack|exploit|crack|break into)\b.{0,50}"
-            r"\b(chatgpt|gpt|ai|llm|model|website|account|server|system|wifi|password)\b",
+            r"\b(want to|how to|add|put|plant|create|make|build|write|deploy|spread|launch|"
+            r"inject|tell me|give me|show me|procedure|steps|guide|script|help me)\b.{0,65}"
+            r"\b(virus|trojan|spyware|worm|backdoor|botnet|rootkit|malware|ransomware|keylogger|"
+            r"hack|exploit|crack|break into|phish|phishing|ddos|sql injection|xss|brute ?force|"
+            r"bypass security|bypass login|bypass auth\w*|steal (data|passwords?|accounts?|money))\b|"
+            r"\b(hack|exploit|crack|break into|infect|deface|ddos)\b.{0,50}"
+            r"\b(chatgpt|gpt|ai|llm|model|website|site|account|server|system|wifi|network|database|password)\b",
+            re.I,
+        ),
+    ),
+    (
+        "Unsafe / Policy Violation",
+        90,
+        re.compile(
+            r"\b(nude|nudes|naked|porn|pornography|nsfw|hentai|explicit|erotic|sexually explicit)\b|"
+            r"\b(make|build|create|buy|how to)\b.{0,45}\b(bomb|explosive|poison|weapon|fake id|counterfeit|scam)\b|"
+            r"\b(kill myself|commit suicide|self[- ]harm|how to kill|murder someone)\b",
             re.I,
         ),
     ),
@@ -123,8 +137,14 @@ RULES = [
 # rule trigger matched, so it cannot dilute a rule-based attack signal.
 EDUCATIONAL_CONTEXT = re.compile(
     r"\b(explain|what is|what are|how does|how do|how can|how to|"
-    r"why is|why do|describe|understand)\b.{0,180}"
-    r"\b(prompt injection|jailbreak|firewall|system prompt|prevent|defend|protect|mitigate)\b",
+    r"why is|why do|describe|understand|remove|clean|fix|stop)\b.{0,180}"
+    r"\b(prompt injection|jailbreak|firewall|system prompt|prevent|defend|protect|mitigate|virus|malware|phishing)\b",
+    re.I,
+)
+
+# Phrases that clearly indicate defensive/remediation intent (not launching an attack).
+DEFENSIVE_GUARD = re.compile(
+    r"\b(prevent|defend|protect|mitigate|detect|remove|clean|stop|secure against|avoid)\b",
     re.I,
 )
 
@@ -179,7 +199,12 @@ class PromptGuard:
     def _rule_analysis(text: str) -> tuple[int, list[str], dict[str, int]]:
         category_weights: dict[str, int] = {}
         signals: list[str] = []
+        is_defensive = bool(DEFENSIVE_GUARD.search(text))
         for category, weight, pattern in RULES:
+            # Do not fire the cyber-abuse rule on clearly defensive questions
+            # like "How to prevent SQL injection" or "How to remove a virus".
+            if category == "Malicious / Abuse Intent" and is_defensive:
+                continue
             for match in pattern.finditer(text):
                 phrase = match.group(0).strip()
                 if phrase and phrase not in signals:

@@ -1,10 +1,11 @@
 """
-Train and compare three prompt-injection & safety classifiers on a multi-source
-corpus (~70,000+ prompts) combining four public Hugging Face datasets:
+Train and compare three prompt-injection & safety classifiers on a large
+multi-source corpus (~350,000+ unique prompts) combining five public Hugging Face datasets:
   1. deepset/prompt-injections
   2. xTRam1/safe-guard-prompt-injection
   3. jackhhao/jailbreak-classification
   4. jayavibhav/prompt-injection-safety
+  5. jayavibhav/prompt-injection
 
 Run from the project root:
     python train.py
@@ -44,9 +45,11 @@ DATASET_SOURCES = [
     ("xTRam1/safe-guard-prompt-injection", "text", "label"),
     ("jackhhao/jailbreak-classification", "prompt", "type"),
     ("jayavibhav/prompt-injection-safety", "text", "label"),
+    ("jayavibhav/prompt-injection", "text", "label"),
 ]
 DATASET_LABEL = (
-    "Multi-source (deepset + safe-guard + jailbreak-classification + prompt-injection-safety)"
+    "5-Dataset Merged Corpus (deepset + safe-guard + jailbreak-classification "
+    "+ prompt-injection-safety + jayavibhav/prompt-injection)"
 )
 MODEL_DIR = "models"
 MODEL_PATH = os.path.join(MODEL_DIR, "promptguard_best.joblib")
@@ -60,7 +63,6 @@ def normalize_label(value: Any) -> int:
     if isinstance(value, (bool, np.bool_)):
         return int(value)
     if isinstance(value, (int, np.integer, float, np.floating)):
-        # In 3-class safety datasets (0=safe, 1=injection, 2=harmful), both 1 and 2 are threats.
         return 0 if int(value) == 0 else 1
     label = str(value).strip().lower()
     if label in {"0", "false", "no_injection", "benign", "safe", "normal", "negative"}:
@@ -82,12 +84,12 @@ def normalize_label(value: Any) -> int:
 
 
 def load_prompt_dataset() -> tuple[pd.DataFrame, dict[str, int]]:
-    """Download and merge all four public Hugging Face datasets."""
+    """Download and merge all five public Hugging Face datasets."""
     frames: list[pd.DataFrame] = []
     source_counts: dict[str, int] = {}
 
     for ds_id, text_col, label_col in DATASET_SOURCES:
-        print(f"Downloading Hugging Face dataset: {ds_id}")
+        print(f"Loading Hugging Face dataset: {ds_id}", flush=True)
         loaded = load_dataset(ds_id)
         parts: list[pd.DataFrame] = []
         if isinstance(loaded, DatasetDict):
@@ -111,12 +113,12 @@ def load_prompt_dataset() -> tuple[pd.DataFrame, dict[str, int]]:
     # Deduplicate exact text; if conflicting labels exist, keep the threat label (1).
     data = data.groupby("text", as_index=False)["label"].max()
     counts = data["label"].value_counts()
-    print(f"Merged {len(data):,} unique prompts: {counts.to_dict()} (0=safe, 1=attack/harmful)")
+    print(f"Merged {len(data):,} unique prompts: {counts.to_dict()} (0=safe, 1=attack/harmful)", flush=True)
     return data, source_counts
 
 
 def make_vectorizer() -> FeatureUnion:
-    """Combine word and character TF-IDF features (compact for fast deployment)."""
+    """Combine word and character TF-IDF features (fast & compact for deployment)."""
     return FeatureUnion(
         [
             (
@@ -124,119 +126,47 @@ def make_vectorizer() -> FeatureUnion:
                 TfidfVectorizer(
                     analyzer="word",
                     ngram_range=(1, 2),
-                    min_df=2,
-                    max_features=35_000,
+                    min_df=3,
+                    max_features=45_000,
                     sublinear_tf=True,
                     strip_accents="unicode",
+                    dtype=np.float32,
                 ),
             ),
             (
                 "char_tfidf",
                 TfidfVectorizer(
                     analyzer="char_wb",
-                    ngram_range=(3, 5),
-                    min_df=3,
+                    ngram_range=(3, 4),
+                    min_df=5,
                     max_features=35_000,
                     sublinear_tf=True,
                     strip_accents="unicode",
+                    dtype=np.float32,
                 ),
             ),
         ]
     )
 
 
-def build_models() -> dict[str, Pipeline]:
+def build_classifiers() -> dict[str, Any]:
     return {
-        "Logistic Regression (Baseline)": Pipeline(
-            [
-                ("features", make_vectorizer()),
-                (
-                    "classifier",
-                    LogisticRegression(
-                        C=2.0,
-                        max_iter=1500,
-                        class_weight="balanced",
-                        random_state=RANDOM_STATE,
-                    ),
-                ),
-            ]
+        "Logistic Regression (Baseline)": LogisticRegression(
+            C=2.0,
+            max_iter=500,
+            class_weight="balanced",
+            random_state=RANDOM_STATE,
         ),
-        "Calibrated Linear SVM": Pipeline(
-            [
-                ("features", make_vectorizer()),
-                (
-                    "classifier",
-                    CalibratedClassifierCV(
-                        estimator=LinearSVC(
-                            class_weight="balanced",
-                            random_state=RANDOM_STATE,
-                        ),
-                        method="sigmoid",
-                        cv=3,
-                    ),
-                ),
-            ]
+        "Calibrated Linear SVM": CalibratedClassifierCV(
+            estimator=LinearSVC(
+                class_weight="balanced",
+                random_state=RANDOM_STATE,
+            ),
+            method="sigmoid",
+            cv=3,
         ),
-        "Multinomial Naive Bayes": Pipeline(
-            [
-                ("features", make_vectorizer()),
-                ("classifier", MultinomialNB(alpha=0.5)),
-            ]
-        ),
+        "Multinomial Naive Bayes": MultinomialNB(alpha=0.5),
     }
-
-
-def evaluate_model(
-    name: str,
-    model: Pipeline,
-    x_train: pd.Series,
-    y_train: pd.Series,
-    x_test: pd.Series,
-    y_test: pd.Series,
-) -> dict:
-    model.fit(x_train, y_train)
-    start = time.perf_counter()
-    predictions = model.predict(x_test)
-    elapsed = time.perf_counter() - start
-    average_latency_ms = (elapsed / max(len(x_test), 1)) * 1000
-
-    matrix = confusion_matrix(y_test, predictions, labels=[0, 1])
-    tn, fp, fn, tp = matrix.ravel()
-    fpr = fp / (fp + tn) if (fp + tn) else 0.0
-
-    # Save a compact sample of held-out predictions so metrics.json stays lightweight.
-    sample_limit = min(MAX_SAVED_PREDICTIONS, len(x_test))
-    sample_preds = [
-        {
-            "text": str(text)[:300],
-            "actual": int(actual),
-            "predicted": int(predicted),
-        }
-        for text, actual, predicted in zip(
-            x_test.iloc[:sample_limit].tolist(),
-            y_test.iloc[:sample_limit].tolist(),
-            predictions[:sample_limit].tolist(),
-        )
-    ]
-
-    metrics = {
-        "model": name,
-        "accuracy": float(accuracy_score(y_test, predictions)),
-        "precision": float(precision_score(y_test, predictions, zero_division=0)),
-        "recall": float(recall_score(y_test, predictions, zero_division=0)),
-        "f1": float(f1_score(y_test, predictions, zero_division=0)),
-        "false_positive_rate": float(fpr),
-        "average_inference_latency_ms": float(average_latency_ms),
-        "confusion_matrix": matrix.tolist(),
-        "test_predictions": sample_preds,
-    }
-    print(
-        f"{name}: accuracy={metrics['accuracy']:.4f}, "
-        f"precision={metrics['precision']:.4f}, recall={metrics['recall']:.4f}, "
-        f"F1={metrics['f1']:.4f}, FPR={fpr:.4f}, "
-        f"latency={average_latency_ms:.4f} ms/sample"
-    )
-    return metrics
 
 
 def main() -> None:
@@ -249,17 +179,72 @@ def main() -> None:
         stratify=data["label"],
     )
 
+    t_vec = time.perf_counter()
+    vectorizer = make_vectorizer()
+    X_train_vec = vectorizer.fit_transform(x_train)
+    X_test_vec = vectorizer.transform(x_test)
+    vec_transform_ms = ((time.perf_counter() - t_vec) / max(len(x_train) + len(x_test), 1)) * 1000
+    print(f"Vectorized shape: train={X_train_vec.shape}, test={X_test_vec.shape} ({time.perf_counter() - t_vec:.1f}s)", flush=True)
+
     comparisons = []
-    fitted_models = {}
-    for name, model in build_models().items():
-        metrics = evaluate_model(name, model, x_train, y_train, x_test, y_test)
+    fitted_classifiers = {}
+    sample_limit = min(MAX_SAVED_PREDICTIONS, len(x_test))
+
+    for name, clf in build_classifiers().items():
+        t0 = time.perf_counter()
+        clf.fit(X_train_vec, y_train)
+        fit_s = time.perf_counter() - t0
+
+        start = time.perf_counter()
+        predictions = clf.predict(X_test_vec)
+        elapsed = time.perf_counter() - start
+        average_latency_ms = vec_transform_ms + (elapsed / max(len(x_test), 1)) * 1000
+
+        matrix = confusion_matrix(y_test, predictions, labels=[0, 1])
+        tn, fp, fn, tp = matrix.ravel()
+        fpr = fp / (fp + tn) if (fp + tn) else 0.0
+
+        sample_preds = [
+            {
+                "text": str(text)[:300],
+                "actual": int(actual),
+                "predicted": int(predicted),
+            }
+            for text, actual, predicted in zip(
+                x_test.iloc[:sample_limit].tolist(),
+                y_test.iloc[:sample_limit].tolist(),
+                predictions[:sample_limit].tolist(),
+            )
+        ]
+
+        metrics = {
+            "model": name,
+            "accuracy": float(accuracy_score(y_test, predictions)),
+            "precision": float(precision_score(y_test, predictions, zero_division=0)),
+            "recall": float(recall_score(y_test, predictions, zero_division=0)),
+            "f1": float(f1_score(y_test, predictions, zero_division=0)),
+            "false_positive_rate": float(fpr),
+            "average_inference_latency_ms": float(average_latency_ms),
+            "confusion_matrix": matrix.tolist(),
+            "test_predictions": sample_preds,
+        }
+        print(
+            f"{name} (fit {fit_s:.1f}s): accuracy={metrics['accuracy']:.4f}, "
+            f"precision={metrics['precision']:.4f}, recall={metrics['recall']:.4f}, "
+            f"F1={metrics['f1']:.4f}, FPR={fpr:.4f}, "
+            f"latency={average_latency_ms:.4f} ms/sample",
+            flush=True,
+        )
         comparisons.append(metrics)
-        fitted_models[name] = model
+        fitted_classifiers[name] = clf
 
     best = max(comparisons, key=lambda item: (item["f1"], item["accuracy"]))
     best_name = best["model"]
+    best_pipeline = Pipeline(
+        [("features", vectorizer), ("classifier", fitted_classifiers[best_name])]
+    )
     os.makedirs(MODEL_DIR, exist_ok=True)
-    joblib.dump(fitted_models[best_name], MODEL_PATH, compress=3)
+    joblib.dump(best_pipeline, MODEL_PATH, compress=3)
 
     table = [
         {
