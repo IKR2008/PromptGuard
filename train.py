@@ -24,6 +24,7 @@ from typing import Any
 import joblib
 import numpy as np
 import pandas as pd
+import sklearn
 from datasets import Dataset, DatasetDict, load_dataset
 from sklearn.calibration import CalibratedClassifierCV
 from sklearn.feature_extraction.text import TfidfVectorizer
@@ -256,6 +257,7 @@ def main() -> None:
     ]
     metrics_payload = {
         "dataset": DATASET_LABEL,
+        "training_environment": {"scikit_learn_version": sklearn.__version__},
         "dataset_sources": source_counts,
         "dataset_rows": int(len(data)),
         "test_rows": int(len(x_test)),
