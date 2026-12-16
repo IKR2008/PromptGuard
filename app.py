@@ -26,12 +26,19 @@ st.markdown(
     .hero h1 {color:white;font-size:42px;margin:5px 0}
     .hero p {color:#aab8d0}
     div[data-testid="stMetric"] {background:#111a2b;border:1px solid #293957;padding:12px;border-radius:12px}
-    .safe {background:#0c2b28;border:1px solid #168a66;padding:16px;border-radius:14px}
-    .bad {background:#321b27;border:1px solid #b34b59;padding:16px;border-radius:14px}
+    div[data-testid="stMetricLabel"] p, div[data-testid="stMetricLabel"] {color:#a8bbd8 !important}
+    div[data-testid="stMetricValue"] div, div[data-testid="stMetricValue"] {color:#ffffff !important}
+    label, .stMarkdown, .stCaption, h1, h2, h3, h4 {color:#edf2ff !important}
+    textarea, input[type="text"] {background:#ffffff !important;color:#111827 !important;-webkit-text-fill-color:#111827 !important}
+    div[data-baseweb="select"] > div {background:#ffffff !important;color:#111827 !important}
+    button[kind="secondary"] {background:#1b2944 !important;color:#edf2ff !important;border:1px solid #3b527a !important}
+    .safe {background:#0c2b28;border:1px solid #168a66;padding:16px;border-radius:14px;color:#edf2ff}
+    .bad {background:#321b27;border:1px solid #b34b59;padding:16px;border-radius:14px;color:#edf2ff}
     </style>
     """,
     unsafe_allow_html=True,
 )
+
 
 @st.cache_resource
 def get_guard() -> PromptGuard:

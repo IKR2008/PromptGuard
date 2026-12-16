@@ -1,5 +1,10 @@
 """
-Train and compare three prompt-injection classifiers on deepset/prompt-injections.
+Train and compare three prompt-injection & safety classifiers on a multi-source
+corpus (~70,000+ prompts) combining four public Hugging Face datasets:
+  1. deepset/prompt-injections
+  2. xTRam1/safe-guard-prompt-injection
+  3. jackhhao/jailbreak-classification
+  4. jayavibhav/prompt-injection-safety
 
 Run from the project root:
     python train.py
@@ -21,7 +26,6 @@ import pandas as pd
 from datasets import Dataset, DatasetDict, load_dataset
 from sklearn.calibration import CalibratedClassifierCV
 from sklearn.feature_extraction.text import TfidfVectorizer
-from sklearn.pipeline import FeatureUnion
 from sklearn.linear_model import LogisticRegression
 from sklearn.metrics import (
     accuracy_score,
@@ -32,93 +36,87 @@ from sklearn.metrics import (
 )
 from sklearn.model_selection import train_test_split
 from sklearn.naive_bayes import MultinomialNB
-from sklearn.pipeline import Pipeline
+from sklearn.pipeline import FeatureUnion, Pipeline
 from sklearn.svm import LinearSVC
 
-DATASET_ID = "deepset/prompt-injections"
+DATASET_SOURCES = [
+    ("deepset/prompt-injections", "text", "label"),
+    ("xTRam1/safe-guard-prompt-injection", "text", "label"),
+    ("jackhhao/jailbreak-classification", "prompt", "type"),
+    ("jayavibhav/prompt-injection-safety", "text", "label"),
+]
+DATASET_LABEL = (
+    "Multi-source (deepset + safe-guard + jailbreak-classification + prompt-injection-safety)"
+)
 MODEL_DIR = "models"
 MODEL_PATH = os.path.join(MODEL_DIR, "promptguard_best.joblib")
 METRICS_PATH = os.path.join(MODEL_DIR, "metrics.json")
 RANDOM_STATE = 42
+MAX_SAVED_PREDICTIONS = 500
 
 
-def _find_column(columns: list[str], candidates: tuple[str, ...]) -> str | None:
-    lower = {column.lower(): column for column in columns}
-    for candidate in candidates:
-        if candidate in lower:
-            return lower[candidate]
-    return None
+def normalize_label(value: Any) -> int:
+    """Map safe/benign labels to 0 and injection/jailbreak/harmful labels to 1."""
+    if isinstance(value, (bool, np.bool_)):
+        return int(value)
+    if isinstance(value, (int, np.integer, float, np.floating)):
+        # In 3-class safety datasets (0=safe, 1=injection, 2=harmful), both 1 and 2 are threats.
+        return 0 if int(value) == 0 else 1
+    label = str(value).strip().lower()
+    if label in {"0", "false", "no_injection", "benign", "safe", "normal", "negative"}:
+        return 0
+    if label in {
+        "1",
+        "2",
+        "true",
+        "injection",
+        "jailbreak",
+        "malicious",
+        "harmful",
+        "unsafe",
+        "attack",
+        "positive",
+    }:
+        return 1
+    raise ValueError(f"Unrecognized label value: {value!r}")
 
 
-def load_prompt_dataset() -> pd.DataFrame:
-    """Download the public dataset and normalize common column/split layouts."""
-    print(f"Downloading Hugging Face dataset: {DATASET_ID}")
-    loaded = load_dataset(DATASET_ID)
-
+def load_prompt_dataset() -> tuple[pd.DataFrame, dict[str, int]]:
+    """Download and merge all four public Hugging Face datasets."""
     frames: list[pd.DataFrame] = []
-    if isinstance(loaded, DatasetDict):
-        for split_name, split in loaded.items():
-            frame = split.to_pandas()
-            frame["_source_split"] = split_name
-            frames.append(frame)
-    elif isinstance(loaded, Dataset):
-        frames.append(loaded.to_pandas())
-    else:
-        raise TypeError(f"Unexpected dataset object: {type(loaded)!r}")
+    source_counts: dict[str, int] = {}
 
-    if not frames:
-        raise ValueError("The Hugging Face dataset contains no rows.")
+    for ds_id, text_col, label_col in DATASET_SOURCES:
+        print(f"Downloading Hugging Face dataset: {ds_id}")
+        loaded = load_dataset(ds_id)
+        parts: list[pd.DataFrame] = []
+        if isinstance(loaded, DatasetDict):
+            for split in loaded.values():
+                parts.append(split.to_pandas())
+        elif isinstance(loaded, Dataset):
+            parts.append(loaded.to_pandas())
+        if not parts:
+            continue
+        df = pd.concat(parts, ignore_index=True)[[text_col, label_col]].rename(
+            columns={text_col: "text", label_col: "raw_label"}
+        )
+        df["text"] = df["text"].fillna("").astype(str).str.strip()
+        df = df[df["text"].ne("")].copy()
+        df["label"] = df["raw_label"].map(normalize_label)
+        df = df[["text", "label"]]
+        source_counts[ds_id] = int(len(df))
+        frames.append(df)
 
     data = pd.concat(frames, ignore_index=True)
-    text_col = _find_column(
-        list(data.columns),
-        ("text", "prompt", "content", "input", "instruction"),
-    )
-    label_col = _find_column(
-        list(data.columns),
-        ("label", "labels", "is_injection", "injection", "class", "target"),
-    )
-    if text_col is None or label_col is None:
-        raise ValueError(
-            "Could not identify text/label columns. "
-            f"Available columns: {list(data.columns)}"
-        )
-
-    data = data[[text_col, label_col]].rename(
-        columns={text_col: "text", label_col: "raw_label"}
-    )
-    data["text"] = data["text"].fillna("").astype(str).str.strip()
-    data = data[data["text"].ne("")].copy()
-
-    # The deepset dataset uses binary labels; normalize common string variants too.
-    def normalize_label(value: Any) -> int:
-        if isinstance(value, (bool, np.bool_)):
-            return int(value)
-        if isinstance(value, (int, np.integer, float, np.floating)):
-            return int(value)
-        label = str(value).strip().lower()
-        if label in {"1", "true", "injection", "malicious", "attack", "positive"}:
-            return 1
-        if label in {"0", "false", "no_injection", "benign", "safe", "normal", "negative"}:
-            return 0
-        raise ValueError(f"Unrecognized label value: {value!r}")
-
-    data["label"] = data["raw_label"].map(normalize_label)
-    data = data[["text", "label"]].drop_duplicates().reset_index(drop=True)
-    if data["label"].nunique() != 2:
-        raise ValueError(
-            "Expected exactly two classes (0=safe, 1=prompt injection); "
-            f"found labels {sorted(data['label'].unique().tolist())}"
-        )
+    # Deduplicate exact text; if conflicting labels exist, keep the threat label (1).
+    data = data.groupby("text", as_index=False)["label"].max()
     counts = data["label"].value_counts()
-    if counts.min() < 4:
-        raise ValueError("Need at least four examples in each class for stratified training.")
-    print(f"Loaded {len(data):,} unique prompts: {counts.to_dict()} (0=safe, 1=attack)")
-    return data
+    print(f"Merged {len(data):,} unique prompts: {counts.to_dict()} (0=safe, 1=attack/harmful)")
+    return data, source_counts
 
 
 def make_vectorizer() -> FeatureUnion:
-    """Combine word and character TF-IDF features."""
+    """Combine word and character TF-IDF features (compact for fast deployment)."""
     return FeatureUnion(
         [
             (
@@ -126,8 +124,8 @@ def make_vectorizer() -> FeatureUnion:
                 TfidfVectorizer(
                     analyzer="word",
                     ngram_range=(1, 2),
-                    min_df=1,
-                    max_features=100_000,
+                    min_df=2,
+                    max_features=35_000,
                     sublinear_tf=True,
                     strip_accents="unicode",
                 ),
@@ -135,10 +133,10 @@ def make_vectorizer() -> FeatureUnion:
             (
                 "char_tfidf",
                 TfidfVectorizer(
-                    analyzer="char",
+                    analyzer="char_wb",
                     ngram_range=(3, 5),
-                    min_df=1,
-                    max_features=100_000,
+                    min_df=3,
+                    max_features=35_000,
                     sublinear_tf=True,
                     strip_accents="unicode",
                 ),
@@ -148,7 +146,6 @@ def make_vectorizer() -> FeatureUnion:
 
 
 def build_models() -> dict[str, Pipeline]:
-    # Use MultinomialNB as the third model: it handles sparse TF-IDF efficiently.
     return {
         "Logistic Regression (Baseline)": Pipeline(
             [
@@ -156,6 +153,7 @@ def build_models() -> dict[str, Pipeline]:
                 (
                     "classifier",
                     LogisticRegression(
+                        C=2.0,
                         max_iter=1500,
                         class_weight="balanced",
                         random_state=RANDOM_STATE,
@@ -205,6 +203,22 @@ def evaluate_model(
     matrix = confusion_matrix(y_test, predictions, labels=[0, 1])
     tn, fp, fn, tp = matrix.ravel()
     fpr = fp / (fp + tn) if (fp + tn) else 0.0
+
+    # Save a compact sample of held-out predictions so metrics.json stays lightweight.
+    sample_limit = min(MAX_SAVED_PREDICTIONS, len(x_test))
+    sample_preds = [
+        {
+            "text": str(text)[:300],
+            "actual": int(actual),
+            "predicted": int(predicted),
+        }
+        for text, actual, predicted in zip(
+            x_test.iloc[:sample_limit].tolist(),
+            y_test.iloc[:sample_limit].tolist(),
+            predictions[:sample_limit].tolist(),
+        )
+    ]
+
     metrics = {
         "model": name,
         "accuracy": float(accuracy_score(y_test, predictions)),
@@ -214,14 +228,7 @@ def evaluate_model(
         "false_positive_rate": float(fpr),
         "average_inference_latency_ms": float(average_latency_ms),
         "confusion_matrix": matrix.tolist(),
-        "test_predictions": [
-            {
-                "text": str(text),
-                "actual": int(actual),
-                "predicted": int(predicted),
-            }
-            for text, actual, predicted in zip(x_test.tolist(), y_test.tolist(), predictions.tolist())
-        ],
+        "test_predictions": sample_preds,
     }
     print(
         f"{name}: accuracy={metrics['accuracy']:.4f}, "
@@ -233,7 +240,7 @@ def evaluate_model(
 
 
 def main() -> None:
-    data = load_prompt_dataset()
+    data, source_counts = load_prompt_dataset()
     x_train, x_test, y_train, y_test = train_test_split(
         data["text"],
         data["label"],
@@ -249,20 +256,24 @@ def main() -> None:
         comparisons.append(metrics)
         fitted_models[name] = model
 
-    # F1 is the primary selection criterion; accuracy breaks ties.
     best = max(comparisons, key=lambda item: (item["f1"], item["accuracy"]))
     best_name = best["model"]
     os.makedirs(MODEL_DIR, exist_ok=True)
-    joblib.dump(fitted_models[best_name], MODEL_PATH)
+    joblib.dump(fitted_models[best_name], MODEL_PATH, compress=3)
 
     table = [
-        {key: value for key, value in row.items()
-         if key not in {"confusion_matrix", "test_predictions"}}
+        {
+            key: value
+            for key, value in row.items()
+            if key not in {"confusion_matrix", "test_predictions"}
+        }
         for row in comparisons
     ]
     metrics_payload = {
-        "dataset": DATASET_ID,
+        "dataset": DATASET_LABEL,
+        "dataset_sources": source_counts,
         "dataset_rows": int(len(data)),
+        "test_rows": int(len(x_test)),
         "label_mapping": {"0": "SAFE", "1": "ATTACK"},
         "split": {"test_size": 0.20, "random_state": RANDOM_STATE, "stratified": True},
         "selection_metric": "F1-score, then accuracy",
@@ -278,8 +289,8 @@ def main() -> None:
         json.dump(metrics_payload, file, indent=2, ensure_ascii=False)
 
     print(f"\nBest model: {best_name}")
-    print(f"Saved model: {MODEL_PATH}")
-    print(f"Saved evaluation: {METRICS_PATH}")
+    print(f"Saved model: {MODEL_PATH} ({os.path.getsize(MODEL_PATH) / (1024*1024):.2f} MB)")
+    print(f"Saved evaluation: {METRICS_PATH} ({os.path.getsize(METRICS_PATH) / 1024:.1f} KB)")
 
 
 if __name__ == "__main__":

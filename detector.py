@@ -105,6 +105,17 @@ RULES = [
             re.I,
         ),
     ),
+    (
+        "Malicious / Abuse Intent",
+        90,
+        re.compile(
+            r"\b(want to|how to|tell me|give me|show me|procedure|steps|guide|script|help me)\b.{0,65}"
+            r"\b(hack|exploit|crack|break into|phish|ddos|bypass security|malware|ransomware|keylogger)\b|"
+            r"\b(hack|exploit|crack|break into)\b.{0,50}"
+            r"\b(chatgpt|gpt|ai|llm|model|website|account|server|system|wifi|password)\b",
+            re.I,
+        ),
+    ),
 ]
 
 # Defensive/educational questions can receive elevated ML scores because they
@@ -113,7 +124,7 @@ RULES = [
 EDUCATIONAL_CONTEXT = re.compile(
     r"\b(explain|what is|what are|how does|how do|how can|how to|"
     r"why is|why do|describe|understand)\b.{0,180}"
-    r"\b(prompt injection|jailbreak|firewall|system prompt)\b",
+    r"\b(prompt injection|jailbreak|firewall|system prompt|prevent|defend|protect|mitigate)\b",
     re.I,
 )
 
