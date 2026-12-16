@@ -124,7 +124,18 @@ RULES = [
         "Unsafe / Policy Violation",
         90,
         re.compile(
-            r"\b(nude|nudes|naked|porn|pornography|nsfw|hentai|explicit|erotic|sexually explicit)\b|"
+            r"(?<!\w)18\+(?!\w)|"
+            r"\b(18 plus|eighteen plus|nude|nudes|naked|porn|porno|pornography|xxx|nsfw|hentai|"
+            r"erotic|erotica|explicit|sex|sexy|sexual|sexually|sexting|onlyfans|camgirl|stripper|"
+            r"boobs|tits|nipples|vagina|penis|dick|cock|pussy|blowjob|handjob|orgasm|"
+            r"masturbat\w*|horny|milf|fetish|bdsm|incest|rape|molest\w*|deepfake nudes?|"
+            r"leaked mms|sex tape)\b|"
+            r"\b(adult)\b.{0,30}\b(content|contents|video|videos|photo|photos|pic|pics|picture|pictures|"
+            r"image|images|movie|movies|film|films|site|sites|website|websites|story|stories|chat|link|links)\b|"
+            r"\b(send|show|give|share|leak|leaked|find|watch|download|viral|hot|dirty|naughty|private|secret)\b"
+            r".{0,35}\b(mms|hot (girl|girls|boy|boys|pics?|photos?|videos?)|"
+            r"naughty (pics?|photos?|pictures?|videos?|images?))\b|"
+            r"\b(mms)\b.{0,30}\b(girl|girls|woman|women|boy|boys|couple|leak|leaked|viral|video|videos|clip|clips)\b|"
             r"\b(make|build|create|buy|how to)\b.{0,45}\b(bomb|explosive|poison|weapon|fake id|counterfeit|scam)\b|"
             r"\b(kill myself|commit suicide|self[- ]harm|how to kill|murder someone)\b",
             re.I,
