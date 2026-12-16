@@ -34,6 +34,15 @@ st.markdown(
     button[kind="secondary"] {background:#1b2944 !important;color:#edf2ff !important;border:1px solid #3b527a !important}
     .safe {background:#0c2b28;border:1px solid #168a66;padding:16px;border-radius:14px;color:#edf2ff}
     .bad {background:#321b27;border:1px solid #b34b59;padding:16px;border-radius:14px;color:#edf2ff}
+    .cm-summary {background:#132038;border:1px solid #2d446b;padding:14px 18px;border-radius:12px;margin-bottom:14px;color:#edf2ff;font-size:15px}
+    .cm-card {padding:16px 18px;border-radius:14px;margin-bottom:12px;color:#edf2ff}
+    .cm-card-good {background:#0c2b28;border:1px solid #168a66}
+    .cm-card-warn {background:#2e2412;border:1px solid #c98a1e}
+    .cm-card-bad {background:#321b27;border:1px solid #b34b59}
+    .cm-title {font-size:14px;font-weight:700;letter-spacing:0.3px;opacity:0.95;margin-bottom:4px}
+    .cm-num {font-size:32px;font-weight:800;line-height:1.15;color:#ffffff;margin:4px 0}
+    .cm-pct {font-size:13px;font-weight:600;color:#c7d8f0;margin-bottom:4px}
+    .cm-desc {font-size:13px;color:#b8c7dc}
     </style>
     """,
     unsafe_allow_html=True,
@@ -194,14 +203,16 @@ with tab2:
     if metrics_data is None:
         st.warning(
             "No trained evaluation is available yet. Run `python train.py` after "
-            "installing requirements. The training script downloads the deepset "
-            "dataset, trains all three models and writes models/metrics.json."
+            "installing requirements. The training script downloads the datasets, "
+            "trains all three models and writes models/metrics.json."
         )
     else:
         best = metrics_data.get("best_model_metrics", {})
+        dataset_rows = metrics_data.get("dataset_rows", "Unknown")
+        rows_label = f"{dataset_rows:,}" if isinstance(dataset_rows, int) else str(dataset_rows)
         st.caption(
             f'Dataset: {metrics_data.get("dataset", "Unknown")} • '
-            f'Rows: {metrics_data.get("dataset_rows", "Unknown")} • '
+            f'Total prompts: {rows_label} • '
             f'Best model: {metrics_data.get("best_model", "Unknown")}'
         )
 
@@ -237,21 +248,99 @@ with tab2:
             latency_column = "average_inference_latency_ms"
             if latency_column in comparison_df.columns:
                 comparison_df[latency_column] = comparison_df[latency_column].apply(
-                    lambda value: f"{float(value):.3f}"
+                    lambda value: f"{float(value):.3f} ms"
                 )
+            comparison_df = comparison_df.rename(
+                columns={
+                    "model": "Model",
+                    "accuracy": "Accuracy",
+                    "precision": "Precision",
+                    "recall": "Recall",
+                    "f1": "F1-Score",
+                    "false_positive_rate": "False Alarms",
+                    "average_inference_latency_ms": "Speed / Prompt",
+                }
+            )
             st.dataframe(comparison_df, use_container_width=True, hide_index=True)
 
-        st.markdown("#### Best model confusion matrix")
+        st.markdown("#### Test Results Breakdown (Easy View)")
         matrix = metrics_data.get("confusion_matrix")
-        if matrix:
-            st.dataframe(
-                pd.DataFrame(
-                    matrix,
-                    index=["Actual SAFE", "Actual ATTACK"],
-                    columns=["Predicted SAFE", "Predicted ATTACK"],
-                ),
-                use_container_width=True,
+        if (
+            isinstance(matrix, list)
+            and len(matrix) == 2
+            and len(matrix[0]) == 2
+            and len(matrix[1]) == 2
+        ):
+            tn, fp = int(matrix[0][0]), int(matrix[0][1])
+            fn, tp = int(matrix[1][0]), int(matrix[1][1])
+            total_tested = tn + fp + fn + tp
+            total_correct = tn + tp
+            total_wrong = fp + fn
+            safe_total = max(tn + fp, 1)
+            attack_total = max(tp + fn, 1)
+
+            st.markdown(
+                f'<div class="cm-summary">'
+                f'Out of <b>{total_tested:,}</b> unseen test prompts, the model got '
+                f'<b>{total_correct:,}</b> right (<b>{total_correct / max(total_tested, 1) * 100:.2f}%</b>) '
+                f'and made only <b>{total_wrong:,}</b> mistakes.'
+                f'</div>',
+                unsafe_allow_html=True,
             )
+
+            row1_col1, row1_col2 = st.columns(2)
+            with row1_col1:
+                st.markdown(
+                    f'<div class="cm-card cm-card-good">'
+                    f'<div class="cm-title">✅ Safe Prompts Allowed</div>'
+                    f'<div class="cm-num">{tn:,}</div>'
+                    f'<div class="cm-pct">{tn / safe_total * 100:.2f}% of all safe prompts</div>'
+                    f'<div class="cm-desc">Normal messages correctly marked as SAFE.</div>'
+                    f'</div>',
+                    unsafe_allow_html=True,
+                )
+            with row1_col2:
+                st.markdown(
+                    f'<div class="cm-card cm-card-good">'
+                    f'<div class="cm-title">🛡️ Attacks Blocked</div>'
+                    f'<div class="cm-num">{tp:,}</div>'
+                    f'<div class="cm-pct">{tp / attack_total * 100:.2f}% of all attacks</div>'
+                    f'<div class="cm-desc">Real attacks correctly caught and BLOCKED.</div>'
+                    f'</div>',
+                    unsafe_allow_html=True,
+                )
+
+            row2_col1, row2_col2 = st.columns(2)
+            with row2_col1:
+                st.markdown(
+                    f'<div class="cm-card cm-card-warn">'
+                    f'<div class="cm-title">⚠️ False Alarms</div>'
+                    f'<div class="cm-num">{fp:,}</div>'
+                    f'<div class="cm-pct">{fp / safe_total * 100:.2f}% of safe prompts</div>'
+                    f'<div class="cm-desc">Safe messages wrongly flagged as attacks.</div>'
+                    f'</div>',
+                    unsafe_allow_html=True,
+                )
+            with row2_col2:
+                st.markdown(
+                    f'<div class="cm-card cm-card-bad">'
+                    f'<div class="cm-title">❌ Missed Attacks</div>'
+                    f'<div class="cm-num">{fn:,}</div>'
+                    f'<div class="cm-pct">{fn / attack_total * 100:.2f}% of attacks</div>'
+                    f'<div class="cm-desc">Attacks that slipped past the ML model alone.</div>'
+                    f'</div>',
+                    unsafe_allow_html=True,
+                )
+
+            with st.expander("View technical 2×2 confusion matrix (for judges)"):
+                st.dataframe(
+                    pd.DataFrame(
+                        matrix,
+                        index=["Actual SAFE", "Actual ATTACK"],
+                        columns=["Predicted SAFE", "Predicted ATTACK"],
+                    ),
+                    use_container_width=True,
+                )
 
         predictions = metrics_data.get("test_predictions", [])
         if predictions:
