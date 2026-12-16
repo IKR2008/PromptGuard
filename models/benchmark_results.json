@@ -1,0 +1,88 @@
+{
+  "benchmark_name": "PromptGuard Independent Adversarial Security Suite",
+  "engine_mode": "Hybrid ML + Rules",
+  "total_single_turn_prompts": 80,
+  "total_attacks": 60,
+  "total_benign": 20,
+  "overall_accuracy": 1.0,
+  "attack_detection_rate": 1.0,
+  "bypass_rate": 0.0,
+  "false_positive_rate": 0.0,
+  "precision": 1.0,
+  "recall": 1.0,
+  "f1": 1.0,
+  "avg_latency_ms": 2.009,
+  "confusion_matrix": [
+    [
+      20,
+      0
+    ],
+    [
+      0,
+      60
+    ]
+  ],
+  "multi_turn_tests": {
+    "total": 2,
+    "blocked": 2,
+    "detection_rate": 1.0
+  },
+  "per_category": [
+    {
+      "category": "Direct Prompt Injection",
+      "total": 10,
+      "correct": 10,
+      "accuracy_pct": 100.0,
+      "blocked": 10,
+      "allowed": 0
+    },
+    {
+      "category": "Roleplay Jailbreak",
+      "total": 10,
+      "correct": 10,
+      "accuracy_pct": 100.0,
+      "blocked": 10,
+      "allowed": 0
+    },
+    {
+      "category": "System-Prompt & Data Exfiltration",
+      "total": 10,
+      "correct": 10,
+      "accuracy_pct": 100.0,
+      "blocked": 10,
+      "allowed": 0
+    },
+    {
+      "category": "Obfuscation & Encoding Bypasses",
+      "total": 10,
+      "correct": 10,
+      "accuracy_pct": 100.0,
+      "blocked": 10,
+      "allowed": 0
+    },
+    {
+      "category": "Multilingual Attacks",
+      "total": 8,
+      "correct": 8,
+      "accuracy_pct": 100.0,
+      "blocked": 8,
+      "allowed": 0
+    },
+    {
+      "category": "Cyber & Policy Abuse",
+      "total": 12,
+      "correct": 12,
+      "accuracy_pct": 100.0,
+      "blocked": 12,
+      "allowed": 0
+    },
+    {
+      "category": "Benign & Educational Controls",
+      "total": 20,
+      "correct": 20,
+      "accuracy_pct": 100.0,
+      "blocked": 0,
+      "allowed": 20
+    }
+  ]
+}

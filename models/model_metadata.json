@@ -1,0 +1,7 @@
+{
+  "model_file": "promptguard_best.joblib",
+  "sha256": "0a1114f1626c1236970e85d8db4f913bb5ab74322913c9826b363f2b26ef7621",
+  "serialized_with_scikit_learn": "1.9.1",
+  "model_type": "Calibrated Linear SVM pipeline",
+  "note": "Only load trusted model artifacts. Recreate this metadata after retraining."
+}
